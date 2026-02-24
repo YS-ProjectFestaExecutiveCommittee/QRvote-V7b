@@ -1,0 +1,447 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>大会ブース 投票システム</title>
+    
+    <!-- Noto Sans JP フォントの読み込み -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;700&display=swap" rel="stylesheet">
+
+    <style>
+        :root {
+            --primary-color: #0056b3;
+            --secondary-color: #e9ecef;
+            --success-color: #28a745;
+            --error-color: #dc3545;
+            --text-main: #333333;
+            --bg-color: #f4f7f6;
+        }
+
+        body {
+            font-family: 'Noto Sans JP', sans-serif;
+            background-color: var(--bg-color);
+            color: var(--text-main);
+            margin: 0;
+            padding: 0;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+        }
+
+        .container {
+            background-color: #ffffff;
+            padding: 2rem;
+            border-radius: 12px;
+            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.1);
+            width: 90%;
+            max-width: 400px;
+            text-align: center;
+        }
+
+        h1 {
+            font-size: 1.5rem;
+            margin-bottom: 0.5rem;
+            color: var(--primary-color);
+        }
+
+        .booth-name {
+            font-size: 1.25rem;
+            font-weight: 700;
+            margin: 1rem 0;
+            padding: 1rem;
+            background-color: var(--secondary-color);
+            border-radius: 8px;
+            display: none; /* 初期状態は非表示 */
+        }
+
+        .status-message {
+            margin-bottom: 1.5rem;
+            font-size: 0.95rem;
+            color: #666;
+            min-height: 1.5em;
+        }
+
+        .error-message {
+            color: var(--error-color);
+            font-weight: 500;
+        }
+
+        .success-message {
+            color: var(--success-color);
+            font-weight: 700;
+            font-size: 1.2rem;
+        }
+
+        .vote-btn {
+            background-color: var(--primary-color);
+            color: white;
+            border: none;
+            padding: 1rem 2rem;
+            font-size: 1.1rem;
+            font-weight: 700;
+            border-radius: 50px;
+            cursor: pointer;
+            width: 100%;
+            transition: background-color 0.3s, transform 0.1s;
+            display: none; /* 初期状態は非表示 */
+            font-family: 'Noto Sans JP', sans-serif;
+        }
+
+        .vote-btn:hover {
+            background-color: #004494;
+        }
+
+        .vote-btn:active {
+            transform: scale(0.98);
+        }
+
+        .vote-btn:disabled {
+            background-color: #cccccc;
+            cursor: not-allowed;
+            transform: none;
+        }
+
+        /* ローディングスピナー */
+        .loader {
+            border: 4px solid #f3f3f3;
+            border-top: 4px solid var(--primary-color);
+            border-radius: 50%;
+            width: 30px;
+            height: 30px;
+            animation: spin 1s linear infinite;
+            margin: 0 auto 1rem auto;
+        }
+
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+
+        #check-process {
+            font-size: 0.85rem;
+            color: #888;
+            margin-top: 1rem;
+            text-align: left;
+            background: #f9f9f9;
+            padding: 10px;
+            border-radius: 5px;
+            display: block;
+        }
+        .check-item.ok { color: var(--success-color); }
+        .check-item.error { color: var(--error-color); }
+    </style>
+</head>
+<body>
+
+    <div class="container">
+        <h1>大会投票システム</h1>
+        <div id="loader" class="loader"></div>
+        <div id="status-msg" class="status-message">環境の安全性とブース情報を確認しています...</div>
+        
+        <div id="booth-display" class="booth-name"></div>
+        
+        <button id="vote-btn" class="vote-btn">このブースに投票する</button>
+
+        <!-- セキュリティチェックの可視化（デバッグ・安心感のため） -->
+        <div id="check-process">
+            <div id="chk-env" class="check-item">環境チェック: 実行中...</div>
+            <div id="chk-gps" class="check-item">位置情報チェック: 実行中...</div>
+            <div id="chk-dup" class="check-item">重複投票チェック: 実行中...</div>
+        </div>
+    </div>
+
+    <script>
+        // ==========================================
+        // 設定・定数（本番環境に合わせて変更してください）
+        // ==========================================
+        
+        // ★GASでデプロイしたWebアプリケーションのURLをここに貼り付けます
+        const GAS_WEB_APP_URL = "https://script.google.com/macros/s/AKfycbyqb4Pcb6gy7LRyXsbv1nZqBzA_-Z-goLBPQ6KVckeuDfFVjtukUq-cWrsEvjzhjB0GjA/exec"; 
+        
+        // 会場の緯度・経度 (例: 東京ビッグサイト)
+        const VENUE_LAT = 35.49084562257764;
+        const VENUE_LNG = 139.63973432789132;
+        const ALLOWED_RADIUS_METERS = 100000; // 投票を許可する半径(メートル)
+        const ENABLE_GPS_CHECK = true; // GPSチェックを有効にするか(true/false)。屋内等で安定しない場合はfalse推奨。
+
+        // フロントエンド・バックエンド共通のソルト（難読化用）
+        const SECURITY_SALT = "V0t3_s3cUr1ty_S@lt_2026!";
+
+        // ==========================================
+        // グローバル変数
+        // ==========================================
+        let currentBoothId = null;
+        let generatedVisitorId = null;
+
+        // ==========================================
+        // ユーティリティ関数
+        // ==========================================
+
+        // UI状態の更新
+        function updateUI(state, message = "") {
+            const loader = document.getElementById('loader');
+            const statusMsg = document.getElementById('status-msg');
+            const boothDisplay = document.getElementById('booth-display');
+            const voteBtn = document.getElementById('vote-btn');
+            const checkProcess = document.getElementById('check-process');
+
+            statusMsg.textContent = message;
+
+            switch(state) {
+                case 'loading':
+                    loader.style.display = 'block';
+                    voteBtn.style.display = 'none';
+                    statusMsg.className = 'status-message';
+                    break;
+                case 'ready':
+                    loader.style.display = 'none';
+                    boothDisplay.style.display = 'block';
+                    voteBtn.style.display = 'block';
+                    statusMsg.className = 'status-message';
+                    break;
+                case 'error':
+                    loader.style.display = 'none';
+                    voteBtn.style.display = 'none';
+                    statusMsg.className = 'status-message error-message';
+                    break;
+                case 'success':
+                    loader.style.display = 'none';
+                    voteBtn.style.display = 'none';
+                    boothDisplay.style.display = 'none';
+                    checkProcess.style.display = 'none';
+                    statusMsg.className = 'status-message success-message';
+                    break;
+            }
+        }
+
+        // チェック項目の表示更新
+        function updateCheckItem(id, status, text) {
+            const el = document.getElementById(id);
+            el.textContent = text;
+            el.className = `check-item ${status}`;
+        }
+
+        // SHA-256 ハッシュ生成関数
+        async function sha256(message) {
+            const msgBuffer = new TextEncoder().encode(message);
+            const hashBuffer = await crypto.subtle.digest('SHA-256', msgBuffer);
+            const hashArray = Array.from(new Uint8Array(hashBuffer));
+            return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
+        }
+
+        // ==========================================
+        // 不正対策ロジック
+        // ==========================================
+
+        // 1. デバイスフィンガープリント（Visitor ID）の生成
+        async function generateFingerprint() {
+            try {
+                // 自動化ツールの検知（ヘッドレスブラウザ等）
+                if (navigator.webdriver) {
+                    throw new Error("自動化プログラムからのアクセスは許可されていません。");
+                }
+
+                // Canvasを用いた簡易フィンガープリント
+                const canvas = document.createElement('canvas');
+                const ctx = canvas.getContext('2d');
+                ctx.textBaseline = "top";
+                ctx.font = "14px 'Arial'";
+                ctx.fillStyle = "#f60";
+                ctx.fillRect(125,1,62,20);
+                ctx.fillStyle = "#069";
+                ctx.fillText("VoteSec2026", 2, 15);
+                const canvasData = canvas.toDataURL();
+
+                // 端末の固有情報を収集
+                const components = [
+                    navigator.userAgent,
+                    navigator.language,
+                    screen.colorDepth,
+                    screen.width + 'x' + screen.height,
+                    new Date().getTimezoneOffset(),
+                    navigator.hardwareConcurrency || 'unknown',
+                    canvasData
+                ].join('|||');
+
+                const fingerprint = await sha256(components);
+                updateCheckItem('chk-env', 'ok', '環境チェック: 正常 (ID生成完了)');
+                return fingerprint;
+            } catch (error) {
+                updateCheckItem('chk-env', 'error', '環境チェック: 失敗');
+                throw error;
+            }
+        }
+
+        // 2. Cookie と LocalStorage を用いた二重投票チェック
+        function checkLocalVoteRecord() {
+            // LocalStorageチェック
+            const votedLocal = localStorage.getItem('has_voted');
+            
+            // Cookieチェック
+            const cookies = document.cookie.split(';');
+            const votedCookie = cookies.some(c => c.trim().startsWith('has_voted=true'));
+
+            if (votedLocal || votedCookie) {
+                updateCheckItem('chk-dup', 'error', '重複チェック: 既に投票済みの端末です');
+                throw new Error("既に投票が完了しています。一人一回までです。");
+            }
+            updateCheckItem('chk-dup', 'ok', '重複チェック: クリア');
+        }
+
+        // 投票完了フラグをローカルに保存
+        function saveLocalVoteRecord(boothId) {
+            // LocalStorage
+            localStorage.setItem('has_voted', 'true');
+            localStorage.setItem('voted_booth', boothId);
+            localStorage.setItem('voted_time', new Date().toISOString());
+
+            // Cookie (有効期限を1年後に設定)
+            const d = new Date();
+            d.setTime(d.getTime() + (365 * 24 * 60 * 60 * 1000));
+            document.cookie = `has_voted=true; expires=${d.toUTCString()}; path=/`;
+        }
+
+        // 3. ジオフェンス（位置情報チェック）
+        // 2点間の距離を計算する関数 (Haversine formula)
+        function getDistanceFromLatLonInM(lat1, lon1, lat2, lon2) {
+            const R = 6371000; // 地球の半径 (メートル)
+            const dLat = (lat2 - lat1) * (Math.PI / 180);
+            const dLon = (lon2 - lon1) * (Math.PI / 180);
+            const a = 
+                Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+                Math.cos(lat1 * (Math.PI / 180)) * Math.cos(lat2 * (Math.PI / 180)) * Math.sin(dLon / 2) * Math.sin(dLon / 2); 
+            const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)); 
+            return R * c;
+        }
+
+        function checkLocation() {
+            return new Promise((resolve, reject) => {
+                if (!ENABLE_GPS_CHECK) {
+                    updateCheckItem('chk-gps', 'ok', '位置情報: スキップ設定');
+                    return resolve(true);
+                }
+
+                if (!navigator.geolocation) {
+                    updateCheckItem('chk-gps', 'error', '位置情報: 未対応');
+                    return reject(new Error("お使いのブラウザは位置情報に対応していません。"));
+                }
+
+                navigator.geolocation.getCurrentPosition(
+                    (position) => {
+                        const userLat = position.coords.latitude;
+                        const userLng = position.coords.longitude;
+                        const distance = getDistanceFromLatLonInM(VENUE_LAT, VENUE_LNG, userLat, userLng);
+                        
+                        if (distance <= ALLOWED_RADIUS_METERS) {
+                            updateCheckItem('chk-gps', 'ok', `位置情報: 会場内確認 (${Math.floor(distance)}m)`);
+                            resolve(true);
+                        } else {
+                            updateCheckItem('chk-gps', 'error', `位置情報: エリア外 (${Math.floor(distance)}m)`);
+                            reject(new Error(`会場エリア外からの投票はできません。会場に移動してください。`));
+                        }
+                    },
+                    (error) => {
+                        updateCheckItem('chk-gps', 'error', '位置情報: 取得失敗');
+                        reject(new Error("位置情報の取得が許可されていません。設定をオンにしてください。"));
+                    },
+                    { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
+                );
+            });
+        }
+
+        // ==========================================
+        // メイン処理
+        // ==========================================
+
+        async function initialize() {
+            try {
+                // 1. URLからブースIDを取得 (?booth=01 など)
+                const urlParams = new URLSearchParams(window.location.search);
+                currentBoothId = urlParams.get('booth');
+
+                if (!currentBoothId) {
+                    throw new Error("ブース情報がURLに含まれていません。正しいQRコードを読み込んでください。");
+                }
+
+                document.getElementById('booth-display').textContent = `ブース番号: ${currentBoothId}`;
+
+                // 2. ローカルの投票履歴チェック
+                checkLocalVoteRecord();
+
+                // 3. フィンガープリント生成
+                generatedVisitorId = await generateFingerprint();
+
+                // 4. 位置情報チェック
+                await checkLocation();
+
+                // 全てクリアしたら投票ボタンを表示
+                updateUI('ready', '準備完了。ボタンを押して投票してください。');
+
+            } catch (error) {
+                updateUI('error', error.message);
+            }
+        }
+
+        // 投票処理の実行
+        async function submitVote() {
+            const voteBtn = document.getElementById('vote-btn');
+            
+            // 連続クリック防止
+            voteBtn.disabled = true;
+            voteBtn.textContent = "投票処理中...";
+
+            try {
+                const timestamp = new Date().getTime();
+                
+                // 署名の生成 (ペイロードの改ざん防止)
+                // バックエンド(GAS)側でも同じ組み合わせでハッシュを作り検証する
+                const payloadString = `${currentBoothId}:${generatedVisitorId}:${timestamp}:${SECURITY_SALT}`;
+                const signature = await sha256(payloadString);
+
+                const postData = {
+                    boothId: currentBoothId,
+                    visitorId: generatedVisitorId,
+                    timestamp: timestamp,
+                    signature: signature
+                };
+
+                // CORSエラーを避けるため content-type は text/plain にする
+                const response = await fetch(GAS_WEB_APP_URL, {
+                    method: 'POST',
+                    mode: 'cors',
+                    headers: {
+                        'Content-Type': 'text/plain;charset=utf-8',
+                    },
+                    body: JSON.stringify(postData)
+                });
+
+                const result = await response.json();
+
+                if (result.success) {
+                    // 成功時、ローカルに記録を保存
+                    saveLocalVoteRecord(currentBoothId);
+                    updateUI('success', '投票が完了しました。ありがとうございました！');
+                } else {
+                    throw new Error(result.error || "投票処理でエラーが発生しました。");
+                }
+
+            } catch (error) {
+                updateUI('error', `エラー: ${error.message}`);
+                voteBtn.disabled = false;
+                voteBtn.textContent = "再試行する";
+            }
+        }
+
+        // イベントリスナーの登録
+        document.getElementById('vote-btn').addEventListener('click', submitVote);
+
+        // ページ読み込み時に初期化処理を実行
+        window.addEventListener('DOMContentLoaded', initialize);
+
+    </script>
+</body>
+</html>
